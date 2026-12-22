@@ -1178,6 +1178,21 @@ async function compressImage(base64,mediaType,maxKB=80){
   });
 }
 
+// Modelo de IA para escanear. Si Anthropic lo retira, solo se cambia aquí.
+const AI_MODEL='claude-sonnet-5-6';
+
+async function callScanAI(contentArr){
+  const body=JSON.stringify({model:AI_MODEL,max_tokens:4000,output_config:{effort:'low'},messages:[{role:'user',content:contentArr}]});
+  for(let intento=1;;intento++){
+    const res=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body});
+    // El servidor de Render se duerme; 502/503/504 = todavía está despertando
+    if([502,503,504].includes(res.status)&&intento<3){await new Promise(r=>setTimeout(r,8000));continue;}
+    const data=await res.json().catch(()=>null);
+    if(!res.ok||!data) throw new Error(data?.error?.message||data?.error||('servidor respondió '+res.status));
+    return data;
+  }
+}
+
 async function analyzeInvoice(){
   if(!currentFileData){toast('Sube una factura primero','err');return;}
   const overlay=document.getElementById('scan-overlay');
@@ -1193,11 +1208,11 @@ async function analyzeInvoice(){
       contentArr.push({type:'document',source:{type:'base64',media_type:'application/pdf',data:currentFileData}});
     }
     contentArr.push({type:'text',text:'Analiza esta factura de restaurante. Responde UNICAMENTE con JSON valido sin markdown:\n{"proveedor":"nombre del emisor","numero":"numero de factura","fecha":"YYYY-MM-DD","monto":0.00,"desc":"descripcion breve","centro":"Cocina o Bebidas o Licor u Operaciones o Mantenimiento o Marketing","categoria":"elige la mas apropiada: FOOD (Alimentos) | LIQUOR (Licores) | FPL (Electricidad) | Gas (TECO / Nextera) | Internet / Telefono | Seguro | Renta | Pest Control | Contabilidad | EasyIce | Chownow | Toast (POS) | SM / Marketing | Nomina | Quickbooks / Software | City de Miami / Licencias | Raquel (Acuerdo)","pago":"forma de pago o Transferencia"}'});
-    const res=await fetch(PROXY_URL,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({model:'claude-sonnet-4-5',max_tokens:800,messages:[{role:'user',content:contentArr}]})});
-    const data=await res.json();
-    const txt=data.content?.find(b=>b.type==='text')?.text||'{}';
+    const data=await callScanAI(contentArr);
+    const txt=data.content?.find(b=>b.type==='text')?.text||'';
     const match=txt.match(/\{[\s\S]*\}/);
-    const parsed=match?JSON.parse(match[0]):{};
+    if(!match) throw new Error('la IA no devolvió datos ('+(data.stop_reason||'sin respuesta')+')');
+    const parsed=JSON.parse(match[0]);
     fillForm(parsed);
     document.getElementById('extraction-badge').textContent=Object.values(parsed).filter(v=>v&&v!==0).length>3?'✓ Datos extraídos':'⚠ Verifica los datos';
     document.getElementById('form-card').style.display='block';
@@ -1206,7 +1221,7 @@ async function analyzeInvoice(){
     fillForm({});
     document.getElementById('extraction-badge').textContent='⚠ Completa los datos manualmente';
     document.getElementById('form-card').style.display='block';
-    toast('Error al analizar','err');
+    console.error(err);toast('Error al analizar: '+err.message,'err');
   }
   overlay.classList.remove('active');
 }
